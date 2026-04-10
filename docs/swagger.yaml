@@ -1,0 +1,89 @@
+openapi: 3.0.0
+info:
+  title: GitHub Release Notification API
+  description: API for subscribing to GitHub repository release notifications.
+  version: 1.0.0
+
+paths:
+  /api/subscribe:
+    post:
+      summary: Subscribe to release notifications
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email:
+                  type: string
+                  format: email
+                repo:
+                  type: string
+                  example: "golang/go"
+      responses:
+        '201':
+          description: Subscription created, confirmation email sent.
+        '400':
+          description: Invalid format (repo must be owner/repo).
+        '404':
+          description: Repository not found on GitHub.
+        '429':
+          description: GitHub API rate limit exceeded.
+
+  /api/confirm/{token}:
+    get:
+      summary: Confirm email subscription
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Subscription confirmed successfully.
+        '404':
+          description: Invalid or expired token.
+
+  /api/unsubscribe/{token}:
+    get:
+      summary: Unsubscribe from notifications
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Successfully unsubscribed.
+        '404':
+          description: Token not found.
+
+  /api/subscriptions:
+    get:
+      summary: Get all active subscriptions for an email
+      parameters:
+        - name: email
+          in: query
+          required: true
+          schema:
+            type: string
+            format: email
+      responses:
+        '200':
+          description: A list of active subscriptions.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  email:
+                    type: string
+                  subscriptions:
+                    type: array
+                    items:
+                      type: string
+        '400':
+          description: Email parameter is missing.
