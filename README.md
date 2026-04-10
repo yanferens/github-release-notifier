@@ -25,7 +25,7 @@ This project was built with **Clean Architecture** principles and includes sever
 
 1. **Clone the repository:**
    ```bash
-   git clone [https://github.com/yan4e/github-release-notifier.git](https://github.com/yan4e/github-release-notifier.git)
+   git clone https://github.com/yanferens/github-release-notifier.git
    cd github-release-notifier
 2. **Сonfiguration:**
    Create a .env file in the root directory and fill in your credentials:
