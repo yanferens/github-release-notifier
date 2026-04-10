@@ -16,16 +16,16 @@ import (
 )
 
 type Handler struct {
-	repo         repository.Repository
-	githubClient *service.GithubClient
-	notifier     notifier.Notifier
+	repo          repository.Repository
+	githubService *service.GitHubService
+	notifier      notifier.Notifier
 }
 
-func NewHandler(repo repository.Repository, gc *service.GithubClient, n notifier.Notifier) *Handler {
+func NewHandler(repo repository.Repository, gc *service.GitHubService, n notifier.Notifier) *Handler {
 	return &Handler{
-		repo:         repo,
-		githubClient: gc,
-		notifier:     n,
+		repo:          repo,
+		githubService: gc,
+		notifier:      n,
 	}
 }
 
@@ -46,7 +46,7 @@ func (h *Handler) Subscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err := h.githubClient.CheckRepoExists(req.Repo)
+	err := h.githubService.CheckRepoExists(req.Repo)
 	if err != nil {
 		if errors.Is(err, service.ErrRepoNotFound) {
 			http.Error(w, "Repository not found on GitHub", http.StatusNotFound)
@@ -78,6 +78,8 @@ func (h *Handler) Subscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	service.SubscriptionsTotal.Inc()
+
 	go func() {
 		err := h.notifier.SendConfirmationEmail(req.Email, token)
 		if err != nil {
@@ -85,10 +87,11 @@ func (h *Handler) Subscribe(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
+	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
-	if err := json.NewEncoder(w).Encode(map[string]string{"message": "..."}); err != nil {
-		log.Printf("failed to encode response: %v", err)
-	}
+	json.NewEncoder(w).Encode(map[string]string{
+		"message": "Subscription created! Please check your email to confirm.",
+	})
 }
 
 func (h *Handler) Confirm(w http.ResponseWriter, r *http.Request) {

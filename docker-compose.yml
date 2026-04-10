@@ -17,7 +17,11 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
-
+  redis:
+    image: redis:alpine
+    container_name: github_notifier_redis
+    ports:
+      - "6379:6379"
   app:
     build: .
     container_name: github_notifier_app
@@ -26,7 +30,7 @@ services:
     environment:
       - DATABASE_URL=postgres://user:password@db:5432/notifier?sslmode=disable
       - PORT=8080
-      - GITHUB_TOKEN=${GITHUB_TOKEN} 
+      - GITHUB_TOKEN=${GITHUB_TOKEN}
     depends_on:
       db:
         condition: service_healthy
