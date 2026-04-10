@@ -24,6 +24,7 @@ WORKDIR /app
 
 COPY --from=builder /app/server .
 COPY --from=builder /app/migrations ./migrations
+COPY static ./static
 
 
 EXPOSE 8080

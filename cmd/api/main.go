@@ -60,7 +60,7 @@ func main() {
 	apiHandler := handler.NewHandler(dbRepo, githubClient, emailNotifier)
 
 	mux := http.NewServeMux()
-
+	mux.Handle("/", http.FileServer(http.Dir("./static")))
 	mux.HandleFunc("POST /api/subscribe", apiHandler.Subscribe)
 	mux.HandleFunc("GET /api/confirm/{token}", apiHandler.Confirm)
 	mux.HandleFunc("GET /api/unsubscribe/{token}", apiHandler.Unsubscribe)

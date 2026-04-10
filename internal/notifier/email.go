@@ -48,8 +48,10 @@ func (n *emailNotifier) send(to, subject, body string) error {
 		return nil
 	}
 
-	msg := []byte("To: " + to + "\r\n" +
+	msg := []byte("From: " + n.user + "\r\n" +
+		"To: " + to + "\r\n" +
 		"Subject: " + subject + "\r\n" +
+		"Content-Type: text/plain; charset=\"utf-8\"\r\n" +
 		"\r\n" +
 		body + "\r\n")
 
