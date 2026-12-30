@@ -8,17 +8,19 @@
 A Go service that emails you when a GitHub repository publishes a new release. Subscribe with an email and `owner/repo`, confirm the link, and the service watches the repository for you.
 
 <p align="center">
-  <img src="docs/images/subscribe.png" alt="Subscription page" width="720">
+  <img src="docs/images/subscribe.png" alt="Subscription page" width="49%">
+  <img src="docs/images/email.png" alt="Email about a new release" width="49%">
 </p>
 
 ## Features
 
-- **Double opt-in.** A subscription becomes active only after the link with a random 128-bit token is opened. The same token unsubscribes.
-- **Background scanner.** Every 10 minutes it compares the latest release of each repository with the last tag it has seen and notifies confirmed subscribers.
+- **Double opt-in.** A subscription becomes active only after the link with a random 128-bit token is opened. The same token unsubscribes, also with the "Unsubscribe" button of the mail client.
+- **Reliable delivery.** The new tag and the emails about it are saved in one PostgreSQL transaction. If the mail server is down, an email waits in the queue and is sent again with growing pauses, up to 8 attempts.
+- **Background scanner.** Every 10 minutes it compares the latest release of each repository with the last tag it has seen. A new repository starts from its current release, so the first email is always about something new.
 - **One request per repository.** Repositories are stored separately from subscriptions, so a thousand subscribers of `golang/go` still cost one GitHub API call per scan.
 - **Redis cache.** Release tags are cached for 10 minutes and repository checks for an hour. The service also starts and works without Redis.
-- **Clear API errors.** An unknown repository returns `404`, an exhausted GitHub limit returns `429`, a repeated subscription returns `409`.
-- **Prometheus metrics** at `/metrics`, and an admin endpoint protected with an API key.
+- **Clear API errors.** An invalid email or repository name returns `400`, an unknown repository returns `404`, an exhausted GitHub limit returns `429`, a repeated subscription returns `409`.
+- **Prometheus metrics** at `/metrics`, including sent and failed emails, and an admin endpoint protected with an API key.
 - **Migrations on startup** with `golang-migrate`, so an empty database is ready after the first run.
 
 ## How it works
@@ -27,18 +29,17 @@ A Go service that emails you when a GitHub repository publishes a new release. S
 flowchart TB
     U([User]) --> H[HTTP handlers]
     T([Every 10 minutes]) --> S[Scanner]
-    H --> R[(PostgreSQL)]
-    S --> R
     H --> G[GitHub client]
     S --> G
-    H --> N[Email notifier]
-    S --> N
     G --> C[(Redis cache)]
     G --> A[GitHub API]
-    N --> M[SMTP server]
+    H --> R[(PostgreSQL<br/>data and email queue)]
+    S --> R
+    R --> O[Outbox worker]
+    O --> M[SMTP server]
 ```
 
-The scanner depends on three interfaces: the repository, the GitHub client and the notifier. They are replaced with mocks in tests, so the release logic is checked without a database, network or mail server.
+The scanner and the API never send emails themselves, they only add them to the queue. The outbox worker claims due emails with `FOR UPDATE SKIP LOCKED` and a lease: several copies of the service can share the queue, and an email claimed by a stopped copy becomes available again. Queued emails disappear together with the subscription, so nothing arrives after unsubscribing.
 
 ## Quick start
 
@@ -50,7 +51,17 @@ cd github-release-notifier
 docker compose up --build
 ```
 
-Open <http://localhost:8080>. No mail server is needed: until SMTP is configured, emails are printed to the application log, including the confirmation link.
+Open <http://localhost:8080> to subscribe and <http://localhost:8025> to read the emails: Compose starts [Mailpit](https://mailpit.axllent.org/), a local inbox that catches everything the service sends.
+
+To send real emails, put the address of your mail server in `.env`. For Gmail, create an [app password](https://support.google.com/accounts/answer/185833):
+
+```bash
+BASE_URL=https://notifier.example.com
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_USER=you@gmail.com
+SMTP_PASS=your-app-password
+```
 
 ## API
 
@@ -58,7 +69,7 @@ Open <http://localhost:8080>. No mail server is needed: until SMTP is configured
 |---|---|---|
 | `POST` | `/api/subscribe` | Create a subscription |
 | `GET` | `/api/confirm/{token}` | Confirm a subscription |
-| `GET` | `/api/unsubscribe/{token}` | Delete a subscription |
+| `GET`, `POST` | `/api/unsubscribe/{token}` | Delete a subscription |
 | `GET` | `/api/subscriptions?email=` | Active subscriptions of an email, protected with `ADMIN_API_KEY` |
 | `GET` | `/metrics` | Prometheus metrics |
 
@@ -80,18 +91,21 @@ Settings are read from the environment. With Docker Compose or `go run`, put the
 | `PORT` | HTTP port, `8080` by default |
 | `REDIS_URL` | Redis connection string, enables the cache; already set in Docker Compose |
 | `GITHUB_TOKEN` | GitHub token, raises the API limit from 60 to 5,000 requests per hour |
-| `ADMIN_API_KEY` | Protects `/api/subscriptions` with the `X-API-Key` header |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` | Mail server, enables real emails |
+| `ADMIN_API_KEY` | Opens `/api/subscriptions` for requests with this `X-API-Key` header; closed by default |
+| `BASE_URL` | Public address of the service, used for links in emails |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` | Mail server: STARTTLS, or TLS on port 465. Without it emails are printed to the log |
+| `SMTP_FROM` | Sender, `SMTP_USER` by default |
 
 ## Project structure
 
 ```
 cmd/api/               entry point: configuration, migrations, routes
 internal/handler/      HTTP handlers
-internal/scanner/      periodic release check and its tests
+internal/scanner/      periodic release check
+internal/outbox/       email queue worker with retries
 internal/service/      GitHub client with the cache, metrics
 internal/repository/   PostgreSQL queries
-internal/notifier/     SMTP emails
+internal/notifier/     email templates and SMTP
 migrations/            SQL migrations
 static/                subscription page
 ```
@@ -102,12 +116,19 @@ static/                subscription page
 go test ./...
 ```
 
-GitHub Actions runs the scanner tests on every push and pull request to `main`.
+The tests of the queries need an empty PostgreSQL database and are skipped without it:
+
+```bash
+TEST_DATABASE_URL="postgres://user:password@localhost:5432/test?sslmode=disable" go test ./...
+```
+
+GitHub Actions runs everything with PostgreSQL and the race detector on every push and pull request to `main`.
 
 ## Roadmap
 
 - [x] Subscriptions with email confirmation
 - [x] Redis cache and Prometheus metrics
+- [x] Email queue with retries
+- [x] Integration tests with a real PostgreSQL
 - [ ] Release notes in the email
 - [ ] Telegram notifications next to email
-- [ ] Integration tests with a real PostgreSQL

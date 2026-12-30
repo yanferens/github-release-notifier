@@ -25,9 +25,11 @@ paths:
         '201':
           description: Subscription created, confirmation email sent.
         '400':
-          description: Invalid format (repo must be owner/repo).
+          description: Invalid JSON, email or repository name (repo must be owner/repo).
         '404':
           description: Repository not found on GitHub.
+        '409':
+          description: This email already follows the repository.
         '429':
           description: GitHub API rate limit exceeded.
 
@@ -60,10 +62,25 @@ paths:
           description: Successfully unsubscribed.
         '404':
           description: Token not found.
+    post:
+      summary: One-click unsubscribe used by mail clients (RFC 8058)
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Successfully unsubscribed.
+        '404':
+          description: Token not found.
 
   /api/subscriptions:
     get:
       summary: Get all active subscriptions for an email
+      security:
+        - ApiKey: []
       parameters:
         - name: email
           in: query
@@ -87,3 +104,12 @@ paths:
                       type: string
         '400':
           description: Email parameter is missing.
+        '401':
+          description: The X-API-Key header is missing or wrong.
+
+components:
+  securitySchemes:
+    ApiKey:
+      type: apiKey
+      in: header
+      name: X-API-Key
