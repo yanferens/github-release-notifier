@@ -18,14 +18,16 @@ var (
 )
 
 type GitHubService struct {
-	client *http.Client
-	rdb    *redis.Client
+	client  *http.Client
+	rdb     *redis.Client
+	baseURL string
 }
 
 func NewGitHubService(rdb *redis.Client) *GitHubService {
 	return &GitHubService{
-		client: &http.Client{Timeout: 10 * time.Second},
-		rdb:    rdb,
+		client:  &http.Client{Timeout: 10 * time.Second},
+		rdb:     rdb,
+		baseURL: "https://api.github.com",
 	}
 }
 
@@ -40,11 +42,7 @@ func (s *GitHubService) CheckRepoExists(fullName string) error {
 		}
 	}
 
-	url := fmt.Sprintf("https://api.github.com/repos/%s", fullName)
-	req, _ := http.NewRequest(http.MethodGet, url, nil)
-	s.addHeaders(req)
-
-	resp, err := s.client.Do(req)
+	resp, err := s.get("/repos/" + fullName)
 	if err != nil {
 		return err
 	}
@@ -53,17 +51,17 @@ func (s *GitHubService) CheckRepoExists(fullName string) error {
 	if resp.StatusCode == http.StatusNotFound {
 		return ErrRepoNotFound
 	}
-	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
-		return ErrRateLimitExceeded
+	if err := checkStatus(resp); err != nil {
+		return err
 	}
 
-	if s.rdb != nil && resp.StatusCode == http.StatusOK {
+	if s.rdb != nil {
 		s.rdb.Set(ctx, cacheKey, "true", 1*time.Hour)
 	}
-
 	return nil
 }
 
+// GetLatestReleaseTag returns an empty tag when the repository has no releases.
 func (s *GitHubService) GetLatestReleaseTag(fullName string) (string, error) {
 	ctx := context.Background()
 	cacheKey := "tag:" + fullName
@@ -75,11 +73,7 @@ func (s *GitHubService) GetLatestReleaseTag(fullName string) (string, error) {
 		}
 	}
 
-	url := fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", fullName)
-	req, _ := http.NewRequest(http.MethodGet, url, nil)
-	s.addHeaders(req)
-
-	resp, err := s.client.Do(req)
+	resp, err := s.get("/repos/" + fullName + "/releases/latest")
 	if err != nil {
 		return "", err
 	}
@@ -88,8 +82,8 @@ func (s *GitHubService) GetLatestReleaseTag(fullName string) (string, error) {
 	if resp.StatusCode == http.StatusNotFound {
 		return "", nil
 	}
-	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
-		return "", ErrRateLimitExceeded
+	if err := checkStatus(resp); err != nil {
+		return "", err
 	}
 
 	var result struct {
@@ -102,13 +96,28 @@ func (s *GitHubService) GetLatestReleaseTag(fullName string) (string, error) {
 	if s.rdb != nil && result.TagName != "" {
 		s.rdb.Set(ctx, cacheKey, result.TagName, 10*time.Minute)
 	}
-
 	return result.TagName, nil
 }
 
-func (s *GitHubService) addHeaders(req *http.Request) {
+func (s *GitHubService) get(path string) (*http.Response, error) {
+	req, err := http.NewRequest(http.MethodGet, s.baseURL+path, nil)
+	if err != nil {
+		return nil, err
+	}
 	req.Header.Set("Accept", "application/vnd.github.v3+json")
 	if token := os.Getenv("GITHUB_TOKEN"); token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	return s.client.Do(req)
+}
+
+func checkStatus(resp *http.Response) error {
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return nil
+	case http.StatusForbidden, http.StatusTooManyRequests:
+		return ErrRateLimitExceeded
+	default:
+		return fmt.Errorf("github api returned %s", resp.Status)
 	}
 }
