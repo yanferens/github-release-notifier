@@ -24,17 +24,18 @@ A Go service that emails you when a GitHub repository publishes a new release. S
 ## How it works
 
 ```mermaid
-flowchart LR
-    U([User]) -->|subscribe, confirm| H[HTTP handlers]
+flowchart TB
+    U([User]) --> H[HTTP handlers]
+    T([Every 10 minutes]) --> S[Scanner]
     H --> R[(PostgreSQL)]
+    S --> R
     H --> G[GitHub client]
-    S[Scanner<br/>every 10 min] --> R
     S --> G
-    G <--> C[(Redis cache)]
-    G --> API[GitHub API]
-    H -->|confirmation| N[Email notifier]
-    S -->|new release| N
-    N -->|SMTP| U
+    H --> N[Email notifier]
+    S --> N
+    G --> C[(Redis cache)]
+    G --> A[GitHub API]
+    N --> M[SMTP server]
 ```
 
 The scanner depends on three interfaces: the repository, the GitHub client and the notifier. They are replaced with mocks in tests, so the release logic is checked without a database, network or mail server.
