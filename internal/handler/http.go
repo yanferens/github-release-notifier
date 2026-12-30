@@ -7,12 +7,17 @@ import (
 	"errors"
 	"log"
 	"net/http"
-	"strings"
+	"net/mail"
+	"regexp"
 
 	"github.com/yanferens/github-release-notifier.git/internal/model"
 	"github.com/yanferens/github-release-notifier.git/internal/repository"
 	"github.com/yanferens/github-release-notifier.git/internal/service"
 )
+
+var repoNamePattern = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$`)
+
+const maxEmailLength = 254
 
 type Store interface {
 	GetRepo(fullName string) (*model.Repository, error)
@@ -43,12 +48,15 @@ func (h *Handler) Subscribe(w http.ResponseWriter, r *http.Request) {
 		Repo  string `json:"repo"`
 	}
 
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
 		http.Error(w, "Invalid JSON body", http.StatusBadRequest)
 		return
 	}
-	parts := strings.Split(req.Repo, "/")
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+	if !validEmail(req.Email) {
+		http.Error(w, "Invalid email address", http.StatusBadRequest)
+		return
+	}
+	if !repoNamePattern.MatchString(req.Repo) {
 		http.Error(w, "Invalid repository format. Expected owner/repo", http.StatusBadRequest)
 		return
 	}
@@ -164,6 +172,15 @@ func writeGitHubError(w http.ResponseWriter, err error) {
 		log.Printf("Error checking the repository: %v", err)
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 	}
+}
+
+// validEmail accepts a bare address only: "Name <a@b.c>" is valid for net/mail but not here.
+func validEmail(email string) bool {
+	if len(email) > maxEmailLength {
+		return false
+	}
+	addr, err := mail.ParseAddress(email)
+	return err == nil && addr.Address == email
 }
 
 func generateToken() string {

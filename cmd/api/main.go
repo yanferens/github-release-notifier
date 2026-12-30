@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -108,10 +109,11 @@ func main() {
 	background.Wait()
 }
 
+// requireAPIKey keeps the endpoint closed until a key is configured.
 func requireAPIKey(key string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		given := r.Header.Get("X-API-Key")
-		if key != "" && given != key {
+		if key == "" || subtle.ConstantTimeCompare([]byte(given), []byte(key)) != 1 {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"error": "Unauthorized: Invalid or missing X-API-Key"}`))

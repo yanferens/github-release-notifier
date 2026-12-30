@@ -75,7 +75,11 @@ func TestSubscribeStatuses(t *testing.T) {
 	}{
 		{"created", valid, &fakeStore{}, fakeGitHub{}, http.StatusCreated},
 		{"bad json", `{`, &fakeStore{}, fakeGitHub{}, http.StatusBadRequest},
+		{"bad email", `{"email":"user","repo":"acme/tool"}`, &fakeStore{}, fakeGitHub{}, http.StatusBadRequest},
+		{"header injection", `{"email":"user@example.com\r\nBcc: x@example.com","repo":"acme/tool"}`, &fakeStore{}, fakeGitHub{}, http.StatusBadRequest},
+		{"email with a name", `{"email":"User <user@example.com>","repo":"acme/tool"}`, &fakeStore{}, fakeGitHub{}, http.StatusBadRequest},
 		{"bad repo", `{"email":"user@example.com","repo":"acme"}`, &fakeStore{}, fakeGitHub{}, http.StatusBadRequest},
+		{"repo with a query", `{"email":"user@example.com","repo":"acme/tool?x=1"}`, &fakeStore{}, fakeGitHub{}, http.StatusBadRequest},
 		{"unknown repo", valid, &fakeStore{}, fakeGitHub{service.ErrRepoNotFound}, http.StatusNotFound},
 		{"rate limit", valid, &fakeStore{}, fakeGitHub{service.ErrRateLimitExceeded}, http.StatusTooManyRequests},
 		{"duplicate", valid, &fakeStore{subscribeErr: repository.ErrAlreadySubscribed}, fakeGitHub{}, http.StatusConflict},
