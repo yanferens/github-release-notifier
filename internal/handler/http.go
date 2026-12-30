@@ -15,7 +15,8 @@ import (
 )
 
 type Store interface {
-	Subscribe(email, fullName, token string) error
+	GetRepo(fullName string) (*model.Repository, error)
+	Subscribe(email, fullName, currentTag, token string) error
 	GetSubscriptionByToken(token string) (*model.Subscription, error)
 	ConfirmSubscription(id int) error
 	DeleteSubscription(token string) error
@@ -24,6 +25,7 @@ type Store interface {
 
 type GitHub interface {
 	CheckRepoExists(fullName string) error
+	GetLatestReleaseTag(fullName string) (string, error)
 }
 
 type Handler struct {
@@ -56,7 +58,13 @@ func (h *Handler) Subscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err := h.repo.Subscribe(req.Email, req.Repo, generateToken())
+	currentTag, err := h.currentTag(req.Repo)
+	if err != nil {
+		writeGitHubError(w, err)
+		return
+	}
+
+	err = h.repo.Subscribe(req.Email, req.Repo, currentTag, generateToken())
 	if errors.Is(err, repository.ErrAlreadySubscribed) {
 		http.Error(w, "Subscription already exists", http.StatusConflict)
 		return
@@ -74,6 +82,19 @@ func (h *Handler) Subscribe(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]string{
 		"message": "Subscription created! Please check your email to confirm.",
 	})
+}
+
+// currentTag returns the release a new repository starts from. GitHub is asked only
+// about repositories that nobody follows yet, for the others the scanner knows the tag.
+func (h *Handler) currentTag(fullName string) (string, error) {
+	repo, err := h.repo.GetRepo(fullName)
+	if err == nil {
+		return repo.LastSeenTag, nil
+	}
+	if !errors.Is(err, repository.ErrNotFound) {
+		return "", err
+	}
+	return h.github.GetLatestReleaseTag(fullName)
 }
 
 func (h *Handler) Confirm(w http.ResponseWriter, r *http.Request) {

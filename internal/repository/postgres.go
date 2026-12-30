@@ -15,7 +15,7 @@ var (
 
 type Repository interface {
 	GetRepo(fullName string) (*model.Repository, error)
-	Subscribe(email, fullName, token string) error
+	Subscribe(email, fullName, currentTag, token string) error
 	GetSubscriptionByToken(token string) (*model.Subscription, error)
 	ConfirmSubscription(id int) error
 	DeleteSubscription(token string) error
@@ -64,10 +64,11 @@ func (r *postgresRepo) GetRepo(fullName string) (*model.Repository, error) {
 }
 
 // Subscribe saves the subscription and queues its confirmation email in one
-// transaction.
-func (r *postgresRepo) Subscribe(email, fullName, token string) error {
+// transaction. For a repository nobody has followed yet, currentTag becomes the
+// starting point, so the subscriber hears only about releases that come later.
+func (r *postgresRepo) Subscribe(email, fullName, currentTag, token string) error {
 	return r.withinTx(func(tx *sql.Tx) error {
-		_, err := tx.Exec(`INSERT INTO repositories (full_name) VALUES ($1) ON CONFLICT (full_name) DO NOTHING`, fullName)
+		_, err := tx.Exec(`INSERT INTO repositories (full_name, last_seen_tag) VALUES ($1, $2) ON CONFLICT (full_name) DO NOTHING`, fullName, currentTag)
 		if err != nil {
 			return err
 		}

@@ -59,8 +59,8 @@ func confirm(t *testing.T, repo Repository, token string) {
 func TestSubscriptionLifecycle(t *testing.T) {
 	repo, _ := newTestRepo(t)
 
-	require.NoError(t, repo.Subscribe("a@example.com", "acme/tool", "token-a"))
-	assert.ErrorIs(t, repo.Subscribe("a@example.com", "acme/tool", "token-b"), ErrAlreadySubscribed)
+	require.NoError(t, repo.Subscribe("a@example.com", "acme/tool", "v1", "token-a"))
+	assert.ErrorIs(t, repo.Subscribe("a@example.com", "acme/tool", "v1", "token-b"), ErrAlreadySubscribed)
 
 	emails := claim(t, repo)
 	require.Len(t, emails, 1, "a repeated subscription must not send a second email")
@@ -82,14 +82,15 @@ func TestSubscriptionLifecycle(t *testing.T) {
 
 func TestRecordReleaseQueuesOneEmailPerConfirmedSubscriber(t *testing.T) {
 	repo, db := newTestRepo(t)
-	require.NoError(t, repo.Subscribe("a@example.com", "acme/tool", "token-a"))
-	require.NoError(t, repo.Subscribe("b@example.com", "acme/tool", "token-b"))
+	require.NoError(t, repo.Subscribe("a@example.com", "acme/tool", "v1", "token-a"))
+	require.NoError(t, repo.Subscribe("b@example.com", "acme/tool", "v1", "token-b"))
 	confirm(t, repo, "token-a")
 	_, err := db.Exec(`DELETE FROM email_outbox`)
 	require.NoError(t, err)
 
 	before, err := repo.GetRepo("acme/tool")
 	require.NoError(t, err)
+	assert.Equal(t, "v1", before.LastSeenTag)
 
 	require.NoError(t, repo.RecordRelease(*before, "v2"))
 	require.NoError(t, repo.RecordRelease(*before, "v2"), "a second instance with the old tag changes nothing")
@@ -107,7 +108,7 @@ func TestRecordReleaseQueuesOneEmailPerConfirmedSubscriber(t *testing.T) {
 
 func TestOutboxLeaseRetryAndLimit(t *testing.T) {
 	repo, db := newTestRepo(t)
-	require.NoError(t, repo.Subscribe("a@example.com", "acme/tool", "token-a"))
+	require.NoError(t, repo.Subscribe("a@example.com", "acme/tool", "v1", "token-a"))
 
 	first := claim(t, repo)
 	require.Len(t, first, 1)
@@ -125,7 +126,7 @@ func TestOutboxLeaseRetryAndLimit(t *testing.T) {
 
 func TestUnsubscribeRemovesQueuedEmails(t *testing.T) {
 	repo, db := newTestRepo(t)
-	require.NoError(t, repo.Subscribe("a@example.com", "acme/tool", "token-a"))
+	require.NoError(t, repo.Subscribe("a@example.com", "acme/tool", "v1", "token-a"))
 	require.NoError(t, repo.DeleteSubscription("token-a"))
 
 	var queued int

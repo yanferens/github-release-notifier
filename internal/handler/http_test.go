@@ -13,11 +13,22 @@ import (
 )
 
 type fakeStore struct {
+	known        map[string]string
 	subscribeErr error
+	subscribedAt string
 	confirmed    bool
 }
 
-func (f *fakeStore) Subscribe(_, _, _ string) error {
+func (f *fakeStore) GetRepo(fullName string) (*model.Repository, error) {
+	tag, ok := f.known[fullName]
+	if !ok {
+		return nil, repository.ErrNotFound
+	}
+	return &model.Repository{FullName: fullName, LastSeenTag: tag}, nil
+}
+
+func (f *fakeStore) Subscribe(_, _, currentTag, _ string) error {
+	f.subscribedAt = currentTag
 	return f.subscribeErr
 }
 
@@ -44,7 +55,8 @@ func (f *fakeStore) GetSubscriptionsByEmail(string) ([]string, error) { return n
 
 type fakeGitHub struct{ err error }
 
-func (f fakeGitHub) CheckRepoExists(string) error { return f.err }
+func (f fakeGitHub) CheckRepoExists(string) error               { return f.err }
+func (f fakeGitHub) GetLatestReleaseTag(string) (string, error) { return "v5", nil }
 
 func subscribe(store *fakeStore, github fakeGitHub, body string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
@@ -73,6 +85,18 @@ func TestSubscribeStatuses(t *testing.T) {
 			assert.Equal(t, tt.want, subscribe(tt.store, tt.github, tt.body).Code)
 		})
 	}
+}
+
+func TestSubscribeStartsFromTheCurrentRelease(t *testing.T) {
+	const body = `{"email":"user@example.com","repo":"acme/tool"}`
+
+	store := &fakeStore{}
+	subscribe(store, fakeGitHub{}, body)
+	assert.Equal(t, "v5", store.subscribedAt, "a new repository starts from its latest release")
+
+	store = &fakeStore{known: map[string]string{"acme/tool": "v4"}}
+	subscribe(store, fakeGitHub{}, body)
+	assert.Equal(t, "v4", store.subscribedAt, "a followed repository keeps the tag of the scanner")
 }
 
 func TestLinksFromEmails(t *testing.T) {
