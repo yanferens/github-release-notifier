@@ -100,7 +100,7 @@ func (h *Handler) currentTag(fullName string) (string, error) {
 func (h *Handler) Confirm(w http.ResponseWriter, r *http.Request) {
 	sub, err := h.repo.GetSubscriptionByToken(r.PathValue("token"))
 	if errors.Is(err, repository.ErrNotFound) {
-		http.Error(w, "This confirmation link is invalid, or the subscription has been deleted.", http.StatusNotFound)
+		writePage(w, http.StatusNotFound, "Link not found", "This confirmation link is invalid, or the subscription has been deleted.")
 		return
 	}
 	if err == nil {
@@ -108,26 +108,26 @@ func (h *Handler) Confirm(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		log.Printf("Error confirming subscription: %v", err)
-		http.Error(w, "Please open the link again in a few minutes.", http.StatusInternalServerError)
+		writePage(w, http.StatusInternalServerError, "Something went wrong", "Please open the link again in a few minutes.")
 		return
 	}
 
-	_, _ = w.Write([]byte("Subscription successfully confirmed!"))
+	writePage(w, http.StatusOK, "Subscription confirmed", "You will get an email when a new release is published.")
 }
 
 func (h *Handler) Unsubscribe(w http.ResponseWriter, r *http.Request) {
 	err := h.repo.DeleteSubscription(r.PathValue("token"))
 	if errors.Is(err, repository.ErrNotFound) {
-		http.Error(w, "This subscription does not exist or has already been deleted.", http.StatusNotFound)
+		writePage(w, http.StatusNotFound, "Link not found", "This subscription does not exist or has already been deleted.")
 		return
 	}
 	if err != nil {
 		log.Printf("Error deleting subscription: %v", err)
-		http.Error(w, "Please open the link again in a few minutes.", http.StatusInternalServerError)
+		writePage(w, http.StatusInternalServerError, "Something went wrong", "Please open the link again in a few minutes.")
 		return
 	}
 
-	_, _ = w.Write([]byte("Successfully unsubscribed."))
+	writePage(w, http.StatusOK, "You are unsubscribed", "There will be no more emails about this repository.")
 }
 
 func (h *Handler) GetSubscriptions(w http.ResponseWriter, r *http.Request) {

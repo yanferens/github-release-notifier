@@ -37,9 +37,9 @@ func (f *fakeStore) RescheduleEmail(id int64, delay time.Duration, _ string) err
 
 type fakeNotifier struct{}
 
-func (fakeNotifier) SendConfirmationEmail(string, string) error { return nil }
+func (fakeNotifier) SendConfirmation(string, string, string) error { return nil }
 
-func (fakeNotifier) SendReleaseNotification(to, _, _ string) error {
+func (fakeNotifier) SendRelease(to, _, _, _ string) error {
 	if to == "broken@example.com" {
 		return errors.New("mailbox unavailable")
 	}

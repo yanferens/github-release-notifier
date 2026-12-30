@@ -18,7 +18,7 @@ const (
 	workers     = 5
 	maxAttempts = 8
 	maxDelay    = 2 * time.Hour
-	// The lease must outlast a whole batch: otherwise its emails could be sent twice.
+	// The lease must outlast a whole batch: every send is limited by notifier.SendTimeout.
 	lease = 5 * time.Minute
 )
 
@@ -96,9 +96,9 @@ func (d *Dispatcher) deliver(email model.OutboxEmail) {
 func (d *Dispatcher) send(email model.OutboxEmail) error {
 	switch email.Kind {
 	case model.EmailConfirmation:
-		return d.notifier.SendConfirmationEmail(email.To, email.Token)
+		return d.notifier.SendConfirmation(email.To, email.RepoName, email.Token)
 	case model.EmailRelease:
-		return d.notifier.SendReleaseNotification(email.To, email.RepoName, email.Tag)
+		return d.notifier.SendRelease(email.To, email.RepoName, email.Tag, email.Token)
 	default:
 		return fmt.Errorf("unknown email kind %q", email.Kind)
 	}

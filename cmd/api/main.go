@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -56,6 +57,18 @@ func main() {
 	fmt.Println("✅ Successfully connected to the database!")
 	runMigrations(db)
 
+	emailNotifier, err := notifier.NewEmailNotifier(notifier.Config{
+		Host:    os.Getenv("SMTP_HOST"),
+		Port:    os.Getenv("SMTP_PORT"),
+		User:    os.Getenv("SMTP_USER"),
+		Pass:    os.Getenv("SMTP_PASS"),
+		From:    os.Getenv("SMTP_FROM"),
+		BaseURL: strings.TrimRight(envOr("BASE_URL", "http://localhost:"+port), "/"),
+	})
+	if err != nil {
+		log.Fatalf("Failed to configure email: %v", err)
+	}
+
 	dbRepo := repository.NewPostgresRepo(db)
 	ghService := service.NewGitHubService(connectRedis())
 	apiHandler := handler.NewHandler(dbRepo, ghService)
@@ -65,7 +78,7 @@ func main() {
 
 	var background sync.WaitGroup
 	background.Go(func() { scanner.NewScanner(dbRepo, ghService).Run(ctx, scanInterval) })
-	background.Go(func() { outbox.NewDispatcher(dbRepo, notifier.NewEmailNotifier()).Run(ctx, outboxInterval) })
+	background.Go(func() { outbox.NewDispatcher(dbRepo, emailNotifier).Run(ctx, outboxInterval) })
 
 	mux := http.NewServeMux()
 	mux.Handle("/", http.FileServer(http.Dir("./static")))
@@ -73,6 +86,8 @@ func main() {
 	mux.HandleFunc("POST /api/subscribe", apiHandler.Subscribe)
 	mux.HandleFunc("GET /api/confirm/{token}", apiHandler.Confirm)
 	mux.HandleFunc("GET /api/unsubscribe/{token}", apiHandler.Unsubscribe)
+	// Mail clients unsubscribe with POST when the user presses their own button (RFC 8058).
+	mux.HandleFunc("POST /api/unsubscribe/{token}", apiHandler.Unsubscribe)
 	mux.HandleFunc("GET /api/subscriptions", requireAPIKey(os.Getenv("ADMIN_API_KEY"), apiHandler.GetSubscriptions))
 
 	server := &http.Server{Addr: ":" + port, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
