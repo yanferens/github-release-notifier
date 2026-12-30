@@ -5,7 +5,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
-	"github.com/yanferens/github-release-notifier.git/internal/model" // ДОДАЙ СВІЙ ШЛЯХ
+	"github.com/yanferens/github-release-notifier.git/internal/model"
 )
 
 // === 1. Створюємо мок для Репозиторію (БД) ===
