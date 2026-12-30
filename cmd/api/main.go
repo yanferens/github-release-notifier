@@ -8,6 +8,9 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/golang-migrate/migrate/v4"
@@ -19,25 +22,16 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/yanferens/github-release-notifier.git/internal/handler"
 	"github.com/yanferens/github-release-notifier.git/internal/notifier"
+	"github.com/yanferens/github-release-notifier.git/internal/outbox"
 	"github.com/yanferens/github-release-notifier.git/internal/repository"
 	"github.com/yanferens/github-release-notifier.git/internal/scanner"
 	"github.com/yanferens/github-release-notifier.git/internal/service"
 )
 
-func authMiddleware(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		apiKey := r.Header.Get("X-API-Key")
-		expectedKey := os.Getenv("ADMIN_API_KEY")
-
-		if expectedKey != "" && apiKey != expectedKey {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusUnauthorized)
-			w.Write([]byte(`{"error": "Unauthorized: Invalid or missing X-API-Key"}`))
-			return
-		}
-		next.ServeHTTP(w, r)
-	}
-}
+const (
+	scanInterval   = 10 * time.Minute
+	outboxInterval = 5 * time.Second
+)
 
 func main() {
 	if err := godotenv.Load(); err != nil {
@@ -48,6 +42,7 @@ func main() {
 	if dbURL == "" {
 		log.Fatal("Error: DATABASE_URL is not set")
 	}
+	port := envOr("PORT", "8080")
 
 	db, err := sql.Open("postgres", dbURL)
 	if err != nil {
@@ -61,58 +56,78 @@ func main() {
 	fmt.Println("✅ Successfully connected to the database!")
 	runMigrations(db)
 
-	redisURL := os.Getenv("REDIS_URL")
-	var rdb *redis.Client
-	if redisURL != "" {
-		opts, err := redis.ParseURL(redisURL)
-		if err != nil {
-			log.Printf("Warning: Failed to parse Redis URL: %v", err)
-		} else {
-			rdb = redis.NewClient(opts)
-
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if err := rdb.Ping(ctx).Err(); err != nil {
-				log.Printf("Warning: Redis is not responding: %v", err)
-				rdb = nil
-			} else {
-				fmt.Println("✅ Successfully connected to Redis!")
-			}
-		}
-	} else {
-		log.Println("Warning: REDIS_URL not set, running without cache")
-	}
-
 	dbRepo := repository.NewPostgresRepo(db)
+	ghService := service.NewGitHubService(connectRedis())
+	apiHandler := handler.NewHandler(dbRepo, ghService)
 
-	ghService := service.NewGitHubService(rdb)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
-	emailNotifier := notifier.NewEmailNotifier()
-
-	releaseScanner := scanner.NewScanner(dbRepo, ghService, emailNotifier)
-	releaseScanner.Start(10 * time.Minute)
-
-	apiHandler := handler.NewHandler(dbRepo, ghService, emailNotifier)
+	var background sync.WaitGroup
+	background.Go(func() { scanner.NewScanner(dbRepo, ghService).Run(ctx, scanInterval) })
+	background.Go(func() { outbox.NewDispatcher(dbRepo, notifier.NewEmailNotifier()).Run(ctx, outboxInterval) })
 
 	mux := http.NewServeMux()
-
 	mux.Handle("/", http.FileServer(http.Dir("./static")))
 	mux.Handle("GET /metrics", promhttp.Handler())
 	mux.HandleFunc("POST /api/subscribe", apiHandler.Subscribe)
 	mux.HandleFunc("GET /api/confirm/{token}", apiHandler.Confirm)
 	mux.HandleFunc("GET /api/unsubscribe/{token}", apiHandler.Unsubscribe)
+	mux.HandleFunc("GET /api/subscriptions", requireAPIKey(os.Getenv("ADMIN_API_KEY"), apiHandler.GetSubscriptions))
 
-	mux.HandleFunc("GET /api/subscriptions", authMiddleware(apiHandler.GetSubscriptions))
-
-	port := os.Getenv("PORT")
-	if port == "" {
-		port = "8080"
-	}
+	server := &http.Server{Addr: ":" + port, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	go func() {
+		<-ctx.Done()
+		log.Println("Shutting down...")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			log.Printf("Server shutdown error: %v", err)
+		}
+	}()
 
 	fmt.Printf("🚀 Starting API server on port %s...\n", port)
-	if err := http.ListenAndServe(":"+port, mux); err != nil {
+	if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("Server failed: %v", err)
 	}
+	background.Wait()
+}
+
+func requireAPIKey(key string, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		given := r.Header.Get("X-API-Key")
+		if key != "" && given != key {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error": "Unauthorized: Invalid or missing X-API-Key"}`))
+			return
+		}
+		next(w, r)
+	}
+}
+
+// connectRedis returns nil when Redis is not available: the service works without the cache.
+func connectRedis() *redis.Client {
+	redisURL := os.Getenv("REDIS_URL")
+	if redisURL == "" {
+		log.Println("Warning: REDIS_URL not set, running without cache")
+		return nil
+	}
+	opts, err := redis.ParseURL(redisURL)
+	if err != nil {
+		log.Printf("Warning: Failed to parse Redis URL: %v", err)
+		return nil
+	}
+
+	rdb := redis.NewClient(opts)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := rdb.Ping(ctx).Err(); err != nil {
+		log.Printf("Warning: Redis is not responding: %v", err)
+		return nil
+	}
+	fmt.Println("✅ Successfully connected to Redis!")
+	return rdb
 }
 
 func runMigrations(db *sql.DB) {
@@ -131,4 +146,11 @@ func runMigrations(db *sql.DB) {
 	}
 
 	fmt.Println("✅ Database migrations successfully applied!")
+}
+
+func envOr(name, fallback string) string {
+	if value := os.Getenv(name); value != "" {
+		return value
+	}
+	return fallback
 }

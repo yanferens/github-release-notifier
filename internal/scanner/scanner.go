@@ -1,78 +1,72 @@
 package scanner
 
 import (
+	"context"
 	"log"
 	"time"
 
-	"github.com/yanferens/github-release-notifier.git/internal/notifier"
-	"github.com/yanferens/github-release-notifier.git/internal/repository"
+	"github.com/yanferens/github-release-notifier.git/internal/model"
 )
 
 type GithubClientAPI interface {
 	GetLatestReleaseTag(fullName string) (string, error)
 }
 
-type Scanner struct {
-	repo         repository.Repository
-	githubClient GithubClientAPI
-	notifier     notifier.Notifier
+type Store interface {
+	GetAllRepositories() ([]model.Repository, error)
+	RecordRelease(repo model.Repository, tag string) error
 }
 
-func NewScanner(repo repository.Repository, gc GithubClientAPI, n notifier.Notifier) *Scanner {
-	return &Scanner{
-		repo:         repo,
-		githubClient: gc,
-		notifier:     n,
+// Scanner looks for new releases. It only queues emails, the outbox delivers them.
+type Scanner struct {
+	store        Store
+	githubClient GithubClientAPI
+}
+
+func NewScanner(store Store, gc GithubClientAPI) *Scanner {
+	return &Scanner{store: store, githubClient: gc}
+}
+
+// Run scans right away and then at every interval until the context is cancelled.
+func (s *Scanner) Run(ctx context.Context, interval time.Duration) {
+	log.Println("🔄 Scanner started...")
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		s.scan(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
 	}
 }
 
-func (s *Scanner) Start(interval time.Duration) {
-	ticker := time.NewTicker(interval)
-	go func() {
-		log.Println("🔄 Scanner started...")
-
-		s.scan()
-
-		for range ticker.C {
-			s.scan()
-		}
-	}()
-}
-
-func (s *Scanner) scan() {
-	repos, err := s.repo.GetAllRepositories()
+func (s *Scanner) scan(ctx context.Context) {
+	repos, err := s.store.GetAllRepositories()
 	if err != nil {
 		log.Printf("Scanner error: failed to get repos: %v", err)
 		return
 	}
 
 	for _, repo := range repos {
+		if ctx.Err() != nil {
+			return
+		}
 
 		latestTag, err := s.githubClient.GetLatestReleaseTag(repo.FullName)
 		if err != nil {
 			log.Printf("Scanner error getting tag for %s: %v", repo.FullName, err)
 			continue
 		}
-
 		if latestTag == "" || latestTag == repo.LastSeenTag {
 			continue
 		}
 
 		log.Printf("🌟 New release found for %s: %s (old: %s)", repo.FullName, latestTag, repo.LastSeenTag)
-
-		if err := s.repo.UpdateLastSeenTag(repo.ID, latestTag); err != nil {
-			log.Printf("Scanner error updating tag for %s: %v", repo.FullName, err)
-			continue
-		}
-
-		emails, err := s.repo.GetEmailsForRepo(repo.ID)
-		if err != nil {
-			log.Printf("Scanner error getting emails for %s: %v", repo.FullName, err)
-			continue
-		}
-
-		for _, email := range emails {
-			go s.notifier.SendReleaseNotification(email, repo.FullName, latestTag)
+		if err := s.store.RecordRelease(repo, latestTag); err != nil {
+			log.Printf("Scanner error recording the release of %s: %v", repo.FullName, err)
 		}
 	}
 }

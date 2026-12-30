@@ -1,103 +1,60 @@
 package scanner
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/mock"
 	"github.com/yanferens/github-release-notifier.git/internal/model"
 )
 
-// === 1. Створюємо мок для Репозиторію (БД) ===
-type MockRepository struct {
-	mock.Mock
+type fakeStore struct {
+	repos    []model.Repository
+	err      error
+	recorded map[string]string
 }
 
-// Реалізовуємо методи інтерфейсу Repository для мока
-func (m *MockRepository) GetAllRepositories() ([]model.Repository, error) {
-	args := m.Called()
-	return args.Get(0).([]model.Repository), args.Error(1)
+func (f *fakeStore) GetAllRepositories() ([]model.Repository, error) { return f.repos, f.err }
+
+func (f *fakeStore) RecordRelease(repo model.Repository, tag string) error {
+	f.recorded[repo.FullName] = tag
+	return nil
 }
 
-func (m *MockRepository) UpdateLastSeenTag(repoID int, tag string) error {
-	args := m.Called(repoID, tag)
-	return args.Error(0)
+type fakeGitHub map[string]string
+
+func (f fakeGitHub) GetLatestReleaseTag(fullName string) (string, error) {
+	tag, ok := f[fullName]
+	if !ok {
+		return "", errors.New("github is down")
+	}
+	return tag, nil
 }
 
-func (m *MockRepository) GetEmailsForRepo(repoID int) ([]string, error) {
-	args := m.Called(repoID)
-	return args.Get(0).([]string), args.Error(1)
+func TestScanRecordsOnlyNewReleases(t *testing.T) {
+	store := &fakeStore{recorded: map[string]string{}, repos: []model.Repository{
+		{ID: 1, FullName: "broken/repo", LastSeenTag: "v1"},
+		{ID: 2, FullName: "golang/go", LastSeenTag: "v1.0.0"},
+		{ID: 3, FullName: "same/tag", LastSeenTag: "v3"},
+		{ID: 4, FullName: "no/releases"},
+		{ID: 5, FullName: "first/release"},
+	}}
+	github := fakeGitHub{"golang/go": "v2.0.0", "same/tag": "v3", "no/releases": "", "first/release": "v0.1.0"}
+
+	NewScanner(store, github).scan(context.Background())
+
+	assert.Equal(t, map[string]string{"golang/go": "v2.0.0", "first/release": "v0.1.0"}, store.recorded)
 }
 
-// (Інші методи інтерфейсу Repository додаємо як пустушки, бо вони не використовуються в scan())
-func (m *MockRepository) GetOrCreateRepo(fullName string) (*model.Repository, error) { return nil, nil }
-func (m *MockRepository) CreateSubscription(sub *model.Subscription) error           { return nil }
-func (m *MockRepository) GetSubscriptionByToken(token string) (*model.Subscription, error) {
-	return nil, nil
-}
-func (m *MockRepository) ConfirmSubscription(id int) error                       { return nil }
-func (m *MockRepository) DeleteSubscription(token string) error                  { return nil }
-func (m *MockRepository) GetSubscriptionsByEmail(email string) ([]string, error) { return nil, nil }
+func TestScanStopsWhenTheStoreFailsOrTheServiceShutsDown(t *testing.T) {
+	store := &fakeStore{recorded: map[string]string{}, err: errors.New("database is down")}
+	NewScanner(store, fakeGitHub{}).scan(context.Background())
+	assert.Empty(t, store.recorded)
 
-// === 2. Створюємо мок для GitHub клієнта ===
-type MockGithubClient struct {
-	mock.Mock
-}
-
-func (m *MockGithubClient) GetLatestReleaseTag(fullName string) (string, error) {
-	args := m.Called(fullName)
-	return args.String(0), args.Error(1)
-}
-
-// === 3. Створюємо мок для Email Notifier ===
-type MockNotifier struct {
-	mock.Mock
-}
-
-func (m *MockNotifier) SendReleaseNotification(toEmail, repoName, tagName string) error {
-	args := m.Called(toEmail, repoName, tagName)
-	return args.Error(0)
-}
-func (m *MockNotifier) SendConfirmationEmail(toEmail, token string) error { return nil }
-
-// === 4. САМ ТЕСТ ===
-func TestScanner_Scan_NewReleaseFound(t *testing.T) {
-	// Ініціалізуємо моки
-	mockRepo := new(MockRepository)
-	mockGit := new(MockGithubClient)
-	mockNotifier := new(MockNotifier)
-
-	// Налаштовуємо поведінку моків (що вони мають повертати)
-
-	// 1. БД повертає один репозиторій зі старим тегом v1.0.0
-	mockRepo.On("GetAllRepositories").Return([]model.Repository{
-		{ID: 1, FullName: "golang/go", LastSeenTag: "v1.0.0"},
-	}, nil)
-
-	// 2. GitHub повертає новий тег v2.0.0
-	mockGit.On("GetLatestReleaseTag", "golang/go").Return("v2.0.0", nil)
-
-	// 3. Очікуємо, що сканер оновить БД новим тегом
-	mockRepo.On("UpdateLastSeenTag", 1, "v2.0.0").Return(nil)
-
-	// 4. БД повертає двох підписників для цього репозиторію
-	mockRepo.On("GetEmailsForRepo", 1).Return([]string{"user1@test.com", "user2@test.com"}, nil)
-
-	// 5. Очікуємо, що Notifier відправить два листи
-	mockNotifier.On("SendReleaseNotification", "user1@test.com", "golang/go", "v2.0.0").Return(nil)
-	mockNotifier.On("SendReleaseNotification", "user2@test.com", "golang/go", "v2.0.0").Return(nil)
-
-	// Створюємо сканер з нашими моками
-	s := NewScanner(mockRepo, mockGit, mockNotifier)
-
-	// Запускаємо одну ітерацію сканування
-	s.scan()
-
-	// Перевіряємо, чи всі очікувані виклики до моків були реально зроблені
-	mockRepo.AssertExpectations(t)
-	mockGit.AssertExpectations(t)
-	// mockNotifier.AssertExpectations(t) // Цей рядок може фейлитись через те, що відправка листів іде в горутинах, але для бази перевірка точна
-
-	// Звичайний assert, щоб переконатися що тест дійшов до кінця
-	assert.True(t, true)
+	store = &fakeStore{recorded: map[string]string{}, repos: []model.Repository{{FullName: "golang/go"}}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	NewScanner(store, fakeGitHub{"golang/go": "v1"}).scan(ctx)
+	assert.Empty(t, store.recorded)
 }
